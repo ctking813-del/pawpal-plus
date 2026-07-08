@@ -77,21 +77,62 @@ Sample test output:
 ```
 ============================= test session starts =============================
 platform win32 -- Python 3.14.5, pytest-9.1.1, pluggy-1.6.0
-collected 12 items
+collected 33 items
 
-test_pawpal.py ............                                              [100%]
+test_pawpal.py ...............................                           [ 93%]
+tests\test_pawpal.py ..                                                  [100%]
 
-============================= 12 passed in 0.09s ==============================
+============================= 33 passed in 0.13s ==============================
 ```
 
 ## 📐 Smarter Scheduling
 
-| Feature | Method(s) | Notes |
-|---------|-----------|-------|
-| Task sorting | `Task.priority_score`, `Scheduler.sort_tasks` | Highest priority first, shortest duration breaks ties. With `group_by_category`, categories are ranked by their best member and kept adjacent. |
-| Filtering | `Scheduler.fits`, `Scheduler.build_plan` | Greedy: place a task only if it fits the remaining budget, else record it in `DailyPlan.skipped`. |
-| Conflict handling | `Scheduler._next_free_start`, `Scheduler.resolve_conflicts` | Tasks are placed back-to-back with no overlap and pushed past any `HH:MM-HH:MM` blackout window. |
-| Recurring tasks | `Task.recurring` flag | Modeled on `Task` (daily marker); not yet expanded across days by the scheduler. |
+Beyond the greedy day-planner, PawPal+ implements several standalone scheduling
+algorithms. Each is a small, independently tested method in `pawpal_system.py`;
+`main.py` is a terminal demo that exercises all of them end-to-end
+(`python main.py`).
+
+### Sorting behavior
+
+- **By priority** — `Scheduler.sort_tasks` orders tasks highest-priority first,
+  shortest duration breaking ties. With `group_by_category`, categories are
+  ranked by their best member and kept adjacent. Time-anchored tasks lead
+  chronologically (delegating flexible tasks to `Scheduler._sort_flexible`).
+- **By time** — `Scheduler.sort_by_time` orders tasks purely by their
+  `Task.fixed_time` (`"HH:MM"`) attribute, sending untimed ("any time") tasks to
+  the end. Handy for listing the day's appointments in chronological order.
+
+### Filtering behavior
+
+- **By pet and/or completion status** — `Scheduler.filter_tasks(tasks, completed=None, pet_name=None)`
+  returns only the tasks matching the given criteria; either argument is
+  optional, and `None` means "don't filter on this".
+- **Across an owner's pets** — the module helper `collect_tasks(owner, pet_names=None, include_completed=False)`
+  flattens tasks from selected pets, dropping completed ones by default.
+- **By time budget** — `Scheduler.fits` / `Scheduler.build_plan` place a task
+  only if it fits the remaining budget, else record it in `DailyPlan.skipped`.
+
+### Conflict detection
+
+- **Same-time bookings** — `Scheduler.detect_time_conflicts(tasks)` is a
+  lightweight check that groups tasks by exact `fixed_time` and returns a list of
+  warning strings (naming the pets involved) instead of raising, so the caller
+  can print them and keep running.
+- **Placed-plan overlaps** — `Scheduler.detect_conflicts` flags overlapping slots
+  and appointments that couldn't land at their requested time; `Scheduler._next_free_start`
+  and `Scheduler.resolve_conflicts` place tasks back-to-back and push them past
+  any `HH:MM-HH:MM` blackout window.
+
+### Recurring task logic
+
+- **Across days** — a `Task` with `Task.frequency` set to `DAILY` or `WEEKLY`
+  repeats: `Task.next_occurrence(today)` builds the next instance with a
+  `due_date` advanced by `timedelta` (one day / one week), and
+  `Scheduler.mark_task_complete(pet, task, today)` marks the task done **and
+  auto-appends that next occurrence to the pet**.
+- **Within a day** — a `Task` with `recurring=True` and `Task.interval_hours`
+  (e.g. meds every 8h) is fanned out into spaced, time-anchored occurrences by
+  `Scheduler.expand_recurring`.
 
 ## 📸 Demo Walkthrough
 

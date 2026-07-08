@@ -44,6 +44,16 @@ day as tightly as possible, but it's simple, fast, and easy to explain, which ma
 here because the app also tells the owner *why* it made each choice. For planning a pet's
 day, predictable and understandable beats optimal.
 
+A second tradeoff is in `detect_time_conflicts`: it only flags tasks that share the exact
+same `fixed_time` (an exact string/minute match), not tasks whose *durations* overlap. So
+a 30-minute vet visit at 12:00 and a walk at 12:15 won't be caught, even though they
+collide in real life. I chose the exact-match version on purpose: it's lightweight, it
+just groups tasks by their start time and returns a plain warning string instead of
+raising, and it's easy for the owner to understand ("two things booked at 12:00"). A full
+interval-overlap check would be more correct but heavier, and `resolve_conflicts` already
+handles pushing overlapping *scheduled* tasks apart — so this method stays a quick,
+non-crashing heads-up rather than a second scheduling engine.
+
 ---
 
 ## 3. AI Collaboration

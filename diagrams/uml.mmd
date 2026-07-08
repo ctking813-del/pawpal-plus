@@ -50,16 +50,29 @@ classDiagram
         OTHER
     }
 
+    class Frequency {
+        <<enumeration>>
+        NONE
+        DAILY
+        WEEKLY
+    }
+
     class Task {
         +str title
         +int duration_minutes
         +Priority priority
         +Category category
         +bool recurring
+        +float interval_hours
+        +str fixed_time
         +str notes
         +bool completed
+        +str pet_name
+        +Frequency frequency
+        +date due_date
         +priority_score() int
         +mark_complete() void
+        +next_occurrence(today date) Task
     }
 
     class ScheduledTask {
@@ -74,6 +87,7 @@ classDiagram
         +list~ScheduledTask~ scheduled
         +list~Task~ skipped
         +int total_minutes
+        +list~str~ conflicts
         +explain() str
         +to_table() list~dict~
     }
@@ -81,8 +95,14 @@ classDiagram
     class Scheduler {
         +OwnerPreferences preferences
         +sort_tasks(tasks list~Task~) list~Task~
+        +sort_by_time(tasks list~Task~) list~Task~
+        +filter_tasks(tasks list~Task~, completed bool, pet_name str) list~Task~
         +fits(task Task, remaining int) bool
+        +expand_recurring(tasks list~Task~) list~Task~
+        +mark_task_complete(pet Pet, task Task, today date) Task
         +resolve_conflicts(scheduled list~ScheduledTask~) list~ScheduledTask~
+        +detect_conflicts(scheduled list~ScheduledTask~) list~str~
+        +detect_time_conflicts(tasks list~Task~) list~str~
         +build_plan(tasks list~Task~, plan_date date) DailyPlan
     }
 

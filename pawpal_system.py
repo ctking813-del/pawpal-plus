@@ -6,8 +6,8 @@ owner preferences into a DailyPlan. Mirrors diagrams/uml.mmd.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from enum import Enum
 
 
@@ -50,6 +50,14 @@ class Category(Enum):
     OTHER = "other"
 
 
+class Frequency(Enum):
+    """How often a task repeats across days (distinct from intra-day recurrence)."""
+
+    NONE = "none"
+    DAILY = "daily"
+    WEEKLY = "weekly"
+
+
 @dataclass
 class OwnerPreferences:
     """Constraints the scheduler must respect."""
@@ -85,6 +93,27 @@ class Owner:
         self.pets.append(pet)
 
 
+def collect_tasks(
+    owner: Owner,
+    pet_names: list[str] | None = None,
+    include_completed: bool = False,
+) -> list[Task]:
+    """Gather tasks across an owner's pets, filtered by pet and status.
+
+    ``pet_names=None`` includes every pet; otherwise only pets whose name is in
+    the list. Completed tasks are dropped unless ``include_completed`` is set.
+    """
+    selected: list[Task] = []
+    for pet in owner.pets:
+        if pet_names is not None and pet.name not in pet_names:
+            continue
+        for task in pet.tasks:
+            if not include_completed and task.completed:
+                continue
+            selected.append(task)
+    return selected
+
+
 @dataclass
 class Task:
     title: str
@@ -92,8 +121,13 @@ class Task:
     priority: Priority = Priority.MEDIUM
     category: Category = Category.OTHER
     recurring: bool = False
+    interval_hours: float = 0.0
+    fixed_time: str = ""
     notes: str = ""
     completed: bool = False
+    pet_name: str = ""
+    frequency: Frequency = Frequency.NONE
+    due_date: date | None = None
 
     def priority_score(self) -> int:
         """Numeric weight for sorting (higher = more important)."""
@@ -102,6 +136,23 @@ class Task:
     def mark_complete(self) -> None:
         """Mark this task as done."""
         self.completed = True
+
+    def next_occurrence(self, today: date | None = None) -> Task | None:
+        """Return the next occurrence of a daily/weekly task, or ``None``.
+
+        The new task is a fresh, incomplete copy whose ``due_date`` is advanced
+        from ``today`` using ``timedelta`` — one day for DAILY, one week for
+        WEEKLY. One-off tasks (Frequency.NONE) don't repeat, so this returns
+        ``None`` for them.
+        """
+        step = {
+            Frequency.DAILY: timedelta(days=1),
+            Frequency.WEEKLY: timedelta(weeks=1),
+        }.get(self.frequency)
+        if step is None:
+            return None
+        base = today if today is not None else date.today()
+        return replace(self, completed=False, due_date=base + step)
 
 
 @dataclass
@@ -120,6 +171,7 @@ class DailyPlan:
     scheduled: list[ScheduledTask] = field(default_factory=list)
     skipped: list[Task] = field(default_factory=list)
     total_minutes: int = 0
+    conflicts: list[str] = field(default_factory=list)
 
     def explain(self) -> str:
         """Human-readable summary of why the plan looks the way it does."""
@@ -137,6 +189,9 @@ class DailyPlan:
         if self.skipped:
             skipped_titles = ", ".join(t.title for t in self.skipped)
             lines.append(f"Skipped (no time left): {skipped_titles}.")
+        if self.conflicts:
+            lines.append("Conflicts:")
+            lines.extend(f"  - {note}" for note in self.conflicts)
         return "\n".join(lines)
 
     def to_table(self) -> list[dict]:
@@ -162,11 +217,22 @@ class Scheduler:
     preferences: OwnerPreferences
 
     def sort_tasks(self, tasks: list[Task]) -> list[Task]:
-        """Order tasks: highest priority first, then shortest duration.
+        """Order tasks for scheduling.
 
-        If ``group_by_category`` is set, tasks of the same category are kept
-        together while still respecting the priority ordering within a group.
+        Time-anchored tasks (those with a ``fixed_time``) come first in
+        chronological order — they are appointments that must land at a set
+        time. Remaining flexible tasks follow, ordered by highest priority then
+        shortest duration (and grouped by category when requested).
         """
+        timed = sorted(
+            (t for t in tasks if t.fixed_time),
+            key=lambda t: _to_minutes(t.fixed_time),
+        )
+        flexible = [t for t in tasks if not t.fixed_time]
+        return timed + self._sort_flexible(flexible)
+
+    def _sort_flexible(self, tasks: list[Task]) -> list[Task]:
+        """Order tasks with no fixed time by priority, duration, and category."""
 
         def base_key(task: Task) -> tuple[int, int]:
             # Negative score => higher priority sorts first; shorter duration wins ties.
@@ -191,6 +257,109 @@ class Scheduler:
     def fits(self, task: Task, remaining: int) -> bool:
         """True if the task fits in the remaining time budget."""
         return task.duration_minutes <= remaining
+
+    def sort_by_time(self, tasks: list[Task]) -> list[Task]:
+        """Return tasks ordered by their ``fixed_time`` attribute.
+
+        Tasks with no fixed time sort to the end (treated as "any time"), so a
+        caller can list the day's appointments in chronological order.
+        """
+        end_of_day = 24 * 60
+        return sorted(
+            tasks,
+            key=lambda t: _to_minutes(t.fixed_time) if t.fixed_time else end_of_day,
+        )
+
+    def filter_tasks(
+        self,
+        tasks: list[Task],
+        completed: bool | None = None,
+        pet_name: str | None = None,
+    ) -> list[Task]:
+        """Filter tasks by completion status and/or pet name.
+
+        Each criterion is optional: pass ``completed=False`` for only-open tasks,
+        ``pet_name="Mochi"`` for one pet, or both. ``None`` means "don't filter
+        on this".
+        """
+        result = tasks
+        if completed is not None:
+            result = [t for t in result if t.completed == completed]
+        if pet_name is not None:
+            result = [t for t in result if t.pet_name == pet_name]
+        return list(result)
+
+    def mark_task_complete(
+        self, pet: Pet, task: Task, today: date | None = None
+    ) -> Task | None:
+        """Mark ``task`` done and auto-queue its next occurrence on ``pet``.
+
+        For a daily/weekly task this appends a fresh occurrence (with an advanced
+        ``due_date``) to the pet's task list and returns it; for a one-off task it
+        just marks it complete and returns ``None``.
+        """
+        task.mark_complete()
+        upcoming = task.next_occurrence(today)
+        if upcoming is not None:
+            pet.add_task(upcoming)
+        return upcoming
+
+    def detect_time_conflicts(self, tasks: list[Task]) -> list[str]:
+        """Lightweight check for tasks booked at the same clock time.
+
+        Returns a list of warning strings (never raises) so the caller can print
+        them and keep going. Groups tasks by exact ``fixed_time`` and warns on any
+        time claimed by more than one task, naming the pets involved.
+        """
+        by_time: dict[str, list[Task]] = {}
+        for task in tasks:
+            if task.fixed_time:
+                by_time.setdefault(task.fixed_time, []).append(task)
+
+        warnings: list[str] = []
+        for time_str, group in sorted(by_time.items()):
+            if len(group) > 1:
+                labels = ", ".join(
+                    f"{t.title} ({t.pet_name or 'unassigned'})" for t in group
+                )
+                warnings.append(f"Warning: {len(group)} tasks share {time_str} - {labels}.")
+        return warnings
+
+    def expand_recurring(self, tasks: list[Task]) -> list[Task]:
+        """Turn recurring tasks into individual time-anchored occurrences.
+
+        A task with ``recurring`` and a positive ``interval_hours`` (e.g. meds
+        every 8h) becomes several one-off tasks spaced by that interval, each
+        with a ``fixed_time``, starting from its own ``fixed_time`` or the
+        owner's preferred start. Tasks that don't recur pass through unchanged.
+        """
+        expanded: list[Task] = []
+        for task in tasks:
+            if not (task.recurring and task.interval_hours > 0):
+                expanded.append(task)
+                continue
+
+            step = max(1, round(task.interval_hours * 60))
+            start = _to_minutes(task.fixed_time or self.preferences.preferred_start_time)
+            # Collect start times through the end of the day (cap to stay safe).
+            starts = []
+            minute = start
+            while minute < 24 * 60 and len(starts) < 24:
+                starts.append(minute)
+                minute += step
+
+            for index, occurrence in enumerate(starts, start=1):
+                title = task.title if len(starts) == 1 else f"{task.title} #{index}"
+                expanded.append(
+                    replace(
+                        task,
+                        title=title,
+                        fixed_time=_to_hhmm(occurrence),
+                        recurring=False,
+                        interval_hours=0.0,
+                    )
+                )
+        return expanded
 
     def _next_free_start(self, start: int, duration: int) -> int:
         """Push ``start`` forward so [start, start+duration) clears all blackouts."""
@@ -231,13 +400,38 @@ class Scheduler:
             cursor = end
         return resolved
 
+    def detect_conflicts(self, scheduled: list[ScheduledTask]) -> list[str]:
+        """Report scheduling problems for a placed list of tasks.
+
+        Flags (a) any two slots that still overlap and (b) any time-anchored
+        task that could not start at its requested ``fixed_time`` — e.g. because
+        an earlier task ran long or a blackout window got in the way.
+        """
+        conflicts: list[str] = []
+        for earlier, later in zip(scheduled, scheduled[1:]):
+            if _to_minutes(later.start_time) < _to_minutes(earlier.end_time):
+                conflicts.append(
+                    f"{later.task.title} ({later.start_time}) overlaps "
+                    f"{earlier.task.title} (ends {earlier.end_time})."
+                )
+        for item in scheduled:
+            if item.task.fixed_time and item.start_time != item.task.fixed_time:
+                conflicts.append(
+                    f"{item.task.title} could not start at its fixed time "
+                    f"{item.task.fixed_time} — moved to {item.start_time}."
+                )
+        return conflicts
+
     def build_plan(self, tasks: list[Task], plan_date: date) -> DailyPlan:
         """Select, order, and time-slot tasks into a DailyPlan.
 
-        Greedy strategy: take tasks in priority order and place each one as long
-        as it fits the remaining time budget; otherwise record it as skipped.
+        Greedy strategy: drop completed tasks, expand recurring ones into their
+        occurrences, then take tasks in order and place each as long as it fits
+        the remaining time budget; otherwise record it as skipped. Time-anchored
+        tasks are placed at their requested time when possible.
         """
-        ordered = self.sort_tasks(tasks)
+        active = [t for t in tasks if not t.completed]
+        ordered = self.sort_tasks(self.expand_recurring(active))
         remaining = self.preferences.available_minutes
         cursor = _to_minutes(self.preferences.preferred_start_time)
 
@@ -247,7 +441,11 @@ class Scheduler:
             if not self.fits(task, remaining):
                 skipped.append(task)
                 continue
-            start = self._next_free_start(cursor, task.duration_minutes)
+            # A fixed-time task starts no earlier than its requested time; a
+            # flexible one starts at the running cursor. Either way, blackouts
+            # push it forward.
+            earliest = max(cursor, _to_minutes(task.fixed_time)) if task.fixed_time else cursor
+            start = self._next_free_start(earliest, task.duration_minutes)
             end = start + task.duration_minutes
             scheduled.append(
                 ScheduledTask(
@@ -270,4 +468,5 @@ class Scheduler:
             scheduled=scheduled,
             skipped=skipped,
             total_minutes=sum(s.task.duration_minutes for s in scheduled),
+            conflicts=self.detect_conflicts(scheduled),
         )

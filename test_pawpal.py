@@ -7,6 +7,7 @@ import pytest
 from pawpal_system import (
     Category,
     DailyPlan,
+    Frequency,
     Owner,
     OwnerPreferences,
     Pet,
@@ -15,6 +16,7 @@ from pawpal_system import (
     Scheduler,
     Species,
     Task,
+    collect_tasks,
 )
 
 PLAN_DATE = date(2026, 6, 25)
@@ -143,3 +145,186 @@ def test_empty_task_list_yields_empty_plan():
     plan = make_scheduler().build_plan([], PLAN_DATE)
     assert plan.scheduled == []
     assert plan.total_minutes == 0
+
+
+# --- sorting by time -----------------------------------------------------------
+
+
+def test_fixed_time_tasks_lead_in_chronological_order():
+    tasks = [
+        Task("flex", 10, Priority.HIGH),
+        Task("noon-appt", 10, Priority.LOW, fixed_time="12:00"),
+        Task("morning-appt", 10, Priority.LOW, fixed_time="09:00"),
+    ]
+    ordered = [t.title for t in make_scheduler().sort_tasks(tasks)]
+    assert ordered == ["morning-appt", "noon-appt", "flex"]
+
+
+def test_fixed_time_task_is_placed_at_its_time():
+    tasks = [Task("vet", 30, Priority.HIGH, fixed_time="14:00")]
+    plan = make_scheduler(preferred_start_time="08:00").build_plan(tasks, PLAN_DATE)
+    assert (plan.scheduled[0].start_time, plan.scheduled[0].end_time) == ("14:00", "14:30")
+    assert plan.conflicts == []
+
+
+# --- filtering by pet / status -------------------------------------------------
+
+
+def test_collect_tasks_filters_completed_by_default():
+    pet = Pet("Mochi", Species.DOG)
+    pet.add_task(Task("walk", 20))
+    done = Task("feed", 10)
+    done.mark_complete()
+    pet.add_task(done)
+    owner = Owner("Jordan", pets=[pet])
+
+    assert [t.title for t in collect_tasks(owner)] == ["walk"]
+    assert {t.title for t in collect_tasks(owner, include_completed=True)} == {"walk", "feed"}
+
+
+def test_collect_tasks_filters_by_pet_name():
+    dog = Pet("Mochi", Species.DOG)
+    dog.add_task(Task("walk", 20))
+    cat = Pet("Rex", Species.CAT)
+    cat.add_task(Task("litter", 5))
+    owner = Owner("Jordan", pets=[dog, cat])
+
+    assert [t.title for t in collect_tasks(owner, pet_names=["Mochi"])] == ["walk"]
+
+
+def test_build_plan_skips_completed_tasks():
+    done = Task("walk", 20, Priority.HIGH)
+    done.mark_complete()
+    plan = make_scheduler().build_plan([done, Task("feed", 10, Priority.HIGH)], PLAN_DATE)
+    assert [s.task.title for s in plan.scheduled] == ["feed"]
+
+
+# --- recurring tasks -----------------------------------------------------------
+
+
+def test_recurring_task_expands_into_spaced_occurrences():
+    meds = Task("meds", 5, Priority.HIGH, recurring=True, interval_hours=8, fixed_time="08:00")
+    expanded = make_scheduler().expand_recurring([meds])
+    times = [t.fixed_time for t in expanded]
+    assert times == ["08:00", "16:00"]
+    assert all(not t.recurring for t in expanded)
+
+
+def test_non_recurring_task_passes_through_expand():
+    task = Task("walk", 20)
+    assert make_scheduler().expand_recurring([task]) == [task]
+
+
+# --- conflict detection --------------------------------------------------------
+
+
+def _double_booked_plan() -> DailyPlan:
+    # Two appointments that overlap: the 09:30 grooming can't fit before the
+    # vet (09:00-10:00) finishes, so it gets pushed and flagged.
+    tasks = [
+        Task("vet", 60, Priority.HIGH, fixed_time="09:00"),
+        Task("grooming", 30, Priority.HIGH, fixed_time="09:30"),
+    ]
+    return make_scheduler(preferred_start_time="08:00").build_plan(tasks, PLAN_DATE)
+
+
+def test_conflict_reported_when_fixed_time_cannot_be_honored():
+    plan = _double_booked_plan()
+    assert plan.conflicts
+    assert any("grooming" in note and "09:30" in note for note in plan.conflicts)
+
+
+def test_explain_lists_conflicts():
+    assert "Conflicts:" in _double_booked_plan().explain()
+
+
+# --- sort_by_time --------------------------------------------------------------
+
+
+def test_sort_by_time_orders_by_fixed_time_untimed_last():
+    tasks = [
+        Task("noon", 10, fixed_time="12:00"),
+        Task("flex", 10),
+        Task("dawn", 10, fixed_time="06:00"),
+    ]
+    ordered = [t.title for t in make_scheduler().sort_by_time(tasks)]
+    assert ordered == ["dawn", "noon", "flex"]
+
+
+# --- filter_tasks --------------------------------------------------------------
+
+
+def test_filter_tasks_by_completion_status():
+    done = Task("a", 10)
+    done.mark_complete()
+    tasks = [done, Task("b", 10)]
+    assert [t.title for t in make_scheduler().filter_tasks(tasks, completed=False)] == ["b"]
+    assert [t.title for t in make_scheduler().filter_tasks(tasks, completed=True)] == ["a"]
+
+
+def test_filter_tasks_by_pet_name():
+    tasks = [Task("walk", 10, pet_name="Mochi"), Task("litter", 5, pet_name="Rex")]
+    assert [t.title for t in make_scheduler().filter_tasks(tasks, pet_name="Rex")] == ["litter"]
+
+
+# --- recurring completion (timedelta) ------------------------------------------
+
+
+def test_daily_task_next_occurrence_is_tomorrow():
+    task = Task("meds", 5, frequency=Frequency.DAILY)
+    nxt = task.next_occurrence(today=date(2026, 7, 7))
+    assert nxt is not None
+    assert nxt.due_date == date(2026, 7, 8)
+    assert nxt.completed is False
+
+
+def test_weekly_task_next_occurrence_is_next_week():
+    task = Task("bath", 30, frequency=Frequency.WEEKLY)
+    assert task.next_occurrence(today=date(2026, 7, 7)).due_date == date(2026, 7, 14)
+
+
+def test_one_off_task_has_no_next_occurrence():
+    assert Task("walk", 20).next_occurrence(today=date(2026, 7, 7)) is None
+
+
+def test_mark_task_complete_appends_next_occurrence_to_pet():
+    pet = Pet("Mochi", Species.DOG)
+    meds = Task("meds", 5, frequency=Frequency.DAILY, pet_name="Mochi")
+    pet.add_task(meds)
+    upcoming = make_scheduler().mark_task_complete(pet, meds, today=date(2026, 7, 7))
+
+    assert meds.completed is True
+    assert upcoming in pet.tasks
+    assert upcoming.due_date == date(2026, 7, 8)
+    assert len(pet.tasks) == 2
+
+
+def test_mark_task_complete_one_off_adds_nothing():
+    pet = Pet("Mochi", Species.DOG)
+    walk = Task("walk", 20, pet_name="Mochi")
+    pet.add_task(walk)
+    assert make_scheduler().mark_task_complete(pet, walk) is None
+    assert len(pet.tasks) == 1
+
+
+# --- detect_time_conflicts -----------------------------------------------------
+
+
+def test_detect_time_conflicts_flags_same_time_tasks():
+    tasks = [
+        Task("vet", 30, fixed_time="12:00", pet_name="Mochi"),
+        Task("litter", 10, fixed_time="12:00", pet_name="Rex"),
+        Task("walk", 20, fixed_time="08:00", pet_name="Mochi"),
+    ]
+    warnings = make_scheduler().detect_time_conflicts(tasks)
+    assert len(warnings) == 1
+    assert "12:00" in warnings[0]
+    assert "Mochi" in warnings[0] and "Rex" in warnings[0]
+
+
+def test_detect_time_conflicts_quiet_when_no_overlap():
+    tasks = [
+        Task("vet", 30, fixed_time="12:00"),
+        Task("walk", 20, fixed_time="08:00"),
+    ]
+    assert make_scheduler().detect_time_conflicts(tasks) == []

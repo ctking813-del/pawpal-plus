@@ -29,6 +29,20 @@ with col_p:
 with col_s:
     species = st.selectbox("Species", [s.value for s in Species])
 
+# Keep one Owner in the session "vault" so pets persist across reruns instead of
+# being rebuilt each time. Streamlit re-runs this whole script on every
+# interaction, so only create the Owner when its key isn't already present.
+if "owner" not in st.session_state:
+    st.session_state.owner = Owner(owner_name)
+owner = st.session_state.owner
+owner.name = owner_name  # stay in sync with the text input
+
+if st.button("Add pet"):
+    owner.add_pet(Pet(pet_name, Species(species)))
+
+if owner.pets:
+    st.caption("Pets this session: " + ", ".join(p.name for p in owner.pets))
+
 # --- Constraints / preferences -------------------------------------------------
 
 st.subheader("Constraints")
@@ -66,6 +80,20 @@ with col3:
 with col4:
     category = st.selectbox("Category", [c.value for c in Category])
 
+col5, col6, col7 = st.columns(3)
+with col5:
+    pet_choices = [p.name for p in owner.pets] or [pet_name]
+    task_pet = st.selectbox("For pet", pet_choices)
+with col6:
+    fixed_time = st.text_input(
+        "Fixed time (HH:MM)", value="", help="Leave blank for a flexible task; set for appointments."
+    )
+with col7:
+    interval_hours = st.number_input(
+        "Recurs every (h)", min_value=0.0, max_value=24.0, value=0.0, step=1.0,
+        help="0 = one-off. E.g. 8 = meds every 8 hours across the day.",
+    )
+
 if st.button("Add task"):
     st.session_state.tasks.append(
         {
@@ -73,12 +101,31 @@ if st.button("Add task"):
             "duration_minutes": int(duration),
             "priority": priority,
             "category": category,
+            "pet": task_pet,
+            "fixed_time": fixed_time.strip(),
+            "interval_hours": float(interval_hours),
+            "completed": False,
         }
     )
 
 if st.session_state.tasks:
     st.write("Current tasks:")
-    st.table(st.session_state.tasks)
+    # One row per task with a Done toggle so status filtering is meaningful.
+    for i, t in enumerate(st.session_state.tasks):
+        c_done, c_desc = st.columns([1, 6])
+        with c_done:
+            t["completed"] = st.checkbox("Done", value=t.get("completed", False), key=f"done_{i}")
+        with c_desc:
+            extras = []
+            if t.get("fixed_time"):
+                extras.append(f"@ {t['fixed_time']}")
+            if t.get("interval_hours"):
+                extras.append(f"every {t['interval_hours']:g}h")
+            suffix = f" ({', '.join(extras)})" if extras else ""
+            st.write(
+                f"**{t['title']}** — {t['duration_minutes']} min · {t['priority']} · "
+                f"{t['category']} · {t.get('pet', '?')}{suffix}"
+            )
     if st.button("Clear tasks"):
         st.session_state.tasks = []
 else:
@@ -90,9 +137,23 @@ st.divider()
 
 st.subheader("Build Schedule")
 
+# Filter which tasks feed the scheduler, by pet and by completion status.
+filter_pets = [p.name for p in owner.pets] or [pet_name]
+col_fp, col_fc = st.columns(2)
+with col_fp:
+    include_pets = st.multiselect("Schedule for", filter_pets, default=filter_pets)
+with col_fc:
+    include_completed = st.checkbox("Include completed tasks", value=False)
+
 if st.button("Generate schedule", type="primary"):
-    if not st.session_state.tasks:
-        st.warning("Add at least one task first.")
+    selected = [
+        t
+        for t in st.session_state.tasks
+        if t.get("pet", filter_pets[0]) in include_pets
+        and (include_completed or not t.get("completed", False))
+    ]
+    if not selected:
+        st.warning("No tasks match the current pet/status filters.")
     else:
         blackout_times = [w.strip() for w in blackout_raw.split(",") if w.strip()]
         prefs = OwnerPreferences(
@@ -102,8 +163,10 @@ if st.button("Generate schedule", type="primary"):
             group_by_category=group_by_category,
         )
 
-        owner = Owner(owner_name, prefs)
-        owner.add_pet(Pet(pet_name, Species(species)))
+        owner = st.session_state.owner
+        owner.preferences = prefs
+        if not owner.pets:  # fall back to the current input if no pet was added
+            owner.add_pet(Pet(pet_name, Species(species)))
 
         tasks = [
             Task(
@@ -111,8 +174,12 @@ if st.button("Generate schedule", type="primary"):
                 duration_minutes=t["duration_minutes"],
                 priority=Priority(t["priority"]),
                 category=Category(t["category"]),
+                recurring=bool(t.get("interval_hours")),
+                interval_hours=float(t.get("interval_hours", 0.0)),
+                fixed_time=t.get("fixed_time", ""),
+                completed=bool(t.get("completed", False)),
             )
-            for t in st.session_state.tasks
+            for t in selected
         ]
 
         try:
@@ -131,6 +198,8 @@ if st.button("Generate schedule", type="primary"):
                     "Skipped (no time left): "
                     + ", ".join(t.title for t in plan.skipped)
                 )
+            if plan.conflicts:
+                st.warning("Conflicts:\n" + "\n".join(f"- {c}" for c in plan.conflicts))
 
             with st.expander("Why this plan?", expanded=True):
                 st.text(plan.explain())
