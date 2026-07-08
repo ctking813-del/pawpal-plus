@@ -1,0 +1,100 @@
+classDiagram
+    %% PawPal+ — domain model + scheduling logic
+    %% Keep this file in sync with the Python implementation as it evolves.
+
+    class Owner {
+        +str name
+        +OwnerPreferences preferences
+        +list~Pet~ pets
+        +add_pet(pet Pet) void
+    }
+
+    class OwnerPreferences {
+        +int available_minutes
+        +str preferred_start_time
+        +list~str~ blackout_times
+        +bool group_by_category
+    }
+
+    class Pet {
+        +str name
+        +Species species
+        +str breed
+        +int age_years
+        +list~str~ care_notes
+        +list~Task~ tasks
+        +add_task(task Task) void
+    }
+
+    class Species {
+        <<enumeration>>
+        DOG
+        CAT
+        OTHER
+    }
+
+    class Priority {
+        <<enumeration>>
+        LOW
+        MEDIUM
+        HIGH
+    }
+
+    class Category {
+        <<enumeration>>
+        WALK
+        FEEDING
+        MEDS
+        ENRICHMENT
+        GROOMING
+        OTHER
+    }
+
+    class Task {
+        +str title
+        +int duration_minutes
+        +Priority priority
+        +Category category
+        +bool recurring
+        +str notes
+        +bool completed
+        +priority_score() int
+        +mark_complete() void
+    }
+
+    class ScheduledTask {
+        +Task task
+        +str start_time
+        +str end_time
+        +str reason
+    }
+
+    class DailyPlan {
+        +date plan_date
+        +list~ScheduledTask~ scheduled
+        +list~Task~ skipped
+        +int total_minutes
+        +explain() str
+        +to_table() list~dict~
+    }
+
+    class Scheduler {
+        +OwnerPreferences preferences
+        +sort_tasks(tasks list~Task~) list~Task~
+        +fits(task Task, remaining int) bool
+        +resolve_conflicts(scheduled list~ScheduledTask~) list~ScheduledTask~
+        +build_plan(tasks list~Task~, plan_date date) DailyPlan
+    }
+
+    Owner "1" --> "1" OwnerPreferences : has
+    Owner "1" --> "*" Pet : owns
+    Pet --> Species : is a
+    Pet "1" o-- "*" Task : has
+    Task --> Priority : rated by
+    Task --> Category : classified as
+    ScheduledTask "1" --> "1" Task : wraps
+    DailyPlan "1" o-- "*" ScheduledTask : contains
+    DailyPlan "1" o-- "*" Task : skipped
+    Scheduler "1" --> "1" OwnerPreferences : reads
+    Scheduler ..> Task : consumes
+    Scheduler ..> DailyPlan : produces
