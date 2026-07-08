@@ -178,28 +178,67 @@ if st.button("Generate schedule", type="primary"):
                 interval_hours=float(t.get("interval_hours", 0.0)),
                 fixed_time=t.get("fixed_time", ""),
                 completed=bool(t.get("completed", False)),
+                pet_name=t.get("pet", ""),
             )
             for t in selected
         ]
 
+        scheduler = Scheduler(prefs)
+
+        # Heads-up FIRST: two tasks booked at the exact same clock time is
+        # something only the owner can resolve (move one, or accept it), so it
+        # is surfaced up top — before the plan — with the pets named.
+        double_booked = scheduler.detect_time_conflicts(tasks)
+        for note in double_booked:
+            st.warning(f"⚠️ Double-booked — {note} Consider moving one.")
+
         try:
-            plan = Scheduler(prefs).build_plan(tasks, date.today())
+            plan = scheduler.build_plan(tasks, date.today())
         except ValueError:
             st.error("Check your time formats — start and blackout windows must be HH:MM.")
         else:
             st.success(
-                f"Plan for {pet_name}: {len(plan.scheduled)} task(s) scheduled, "
-                f"{plan.total_minutes} min total."
+                f"Plan for {', '.join(include_pets)}: {len(plan.scheduled)} task(s) "
+                f"scheduled, {plan.total_minutes} min total."
             )
+
+            # Chronological appointment list (fixed-time tasks only), via
+            # Scheduler.sort_by_time — a quick "what's on the clock today" view.
+            timed = [t for t in scheduler.sort_by_time(tasks) if t.fixed_time]
+            if timed:
+                st.markdown("**⏰ Appointments (chronological)**")
+                st.table(
+                    [
+                        {
+                            "Time": t.fixed_time,
+                            "Task": t.title,
+                            "Pet": t.pet_name or "—",
+                            "Duration (min)": t.duration_minutes,
+                        }
+                        for t in timed
+                    ]
+                )
+
+            st.markdown("**🗓️ Today's plan**")
             if plan.scheduled:
                 st.table(plan.to_table())
+            else:
+                st.info("Nothing could be placed in the available time.")
+
             if plan.skipped:
                 st.warning(
                     "Skipped (no time left): "
                     + ", ".join(t.title for t in plan.skipped)
                 )
             if plan.conflicts:
-                st.warning("Conflicts:\n" + "\n".join(f"- {c}" for c in plan.conflicts))
+                # These are adjustments the planner already made (pushed a task
+                # past a blackout or a fixed time it couldn't honor) — shown so
+                # the owner knows what changed, distinct from the double-booking
+                # heads-up above.
+                st.warning(
+                    "The planner adjusted these to make everything fit:\n"
+                    + "\n".join(f"- {c}" for c in plan.conflicts)
+                )
 
             with st.expander("Why this plan?", expanded=True):
                 st.text(plan.explain())

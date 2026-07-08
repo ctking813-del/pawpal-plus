@@ -74,9 +74,52 @@ empty class skeletons because I asked for a skeleton without thinking about the 
 the real code was already done. It caught that it would wipe out working, tested code and
 stopped to ask instead of just doing it, and I agreed to put the skeleton in a separate
 file. I also turned down a suggestion to add an extra doc file I didn't need. The main way
-I verified anything the AI wrote was the test suite, if the 12 tests still passed after a
-change, I trusted it, and if I wasn't sure about the logic I'd read through the method
-myself.
+I verified anything the AI wrote was the test suite: if the tests still passed after a
+change (the suite grew to 40 tests), I trusted it, and if I wasn't sure about the logic
+I'd read through the method myself.
+
+---
+
+## 3b. AI Strategy
+
+**a. Which AI features were most effective**
+
+The most useful features were the ones that kept the AI grounded in *my* actual code
+instead of guessing. Attaching the real files (`pawpal_system.py`, `main.py`, `app.py`) so
+it answered against my implementation rather than a generic template was the biggest one —
+for example, when I asked which edge cases mattered, it pointed at specific line numbers
+(the exact-string conflict check, the 24-occurrence cap) instead of listing textbook
+cases. Running the test suite after each change was the second: a fast green/red signal
+meant I could accept a change in seconds or catch a regression immediately. Small,
+single-method prompts were far more effective than "build the scheduler."
+
+**b. A suggestion I rejected or modified**
+
+When I asked for a fresh test suite, the AI's first instinct could have been to generate a
+new set of tests from scratch — but it checked first, found I already had a passing suite
+covering all three required categories, and instead added only the *missing* edge cases on
+top rather than duplicating what existed. I also modified how conflict warnings surface in
+the UI: rather than dumping every conflict into one block, I split the same-time
+double-booking (something only I can resolve) from the planner's own adjustments
+(informational), so the owner knows which warnings need a decision. And earlier I declined
+an extra standalone doc file that would have just added clutter.
+
+**c. How separate chat sessions per phase helped**
+
+Keeping a session per phase (design → logic → tests → UI/polish) kept each conversation
+focused on one goal, so context didn't get muddled between "what's the data model" and
+"why is this test red." It also made it obvious where a phase's decisions lived when I came
+back to them — the testing session held the reasoning about edge cases, the UI session held
+the conflict-presentation decision — instead of one giant thread I'd have to scroll.
+
+**d. Being the "lead architect"**
+
+The main lesson is that the AI is a fast, knowledgeable builder, but the architecture calls
+are mine. It's happy to generate whatever I ask for, so the value is in *what* I ask and in
+checking the result — keeping logic out of the UI, deciding the greedy-vs-optimal tradeoff,
+choosing the lightweight conflict check on purpose, and verifying everything against tests.
+When I gave clear direction and verified with the suite, the collaboration was excellent;
+the moments that needed me most were the judgment calls the AI couldn't make for me.
 
 ---
 
@@ -94,10 +137,11 @@ break the plan is wrong.
 
 **b. Confidence**
 
-I'm pretty confident it works for normal cases since all 12 tests pass and the logic is
-split into small pieces I could check individually. If I had more time I'd test messier
-edge cases: recurring tasks actually repeating across multiple days (right now it's just a
-flag and doesn't expand), overlapping blackout windows, a single task longer than the
+I'm confident it works for normal cases and most edge cases: all 40 tests pass and the
+logic is split into small pieces I could check individually. The suite now covers the
+sharp edges too — the exact-string conflict limitation, the `interval_hours` × `frequency`
+interaction, the 24-occurrence cap, and the exact-budget boundary. If I had more time I'd
+test the remaining messy cases: overlapping blackout windows, a single task longer than the
 whole budget, and times that wrap past midnight.
 
 ---
@@ -113,10 +157,12 @@ wanted a different front end.
 
 **b. What you would improve**
 
-If I did another pass I'd actually build out recurring tasks so the `recurring` flag does
-something and the scheduler can plan across a week, not just one day. I'd probably also
-look at a smarter packing strategy so it can fit tasks around blackout gaps instead of
-always pushing later.
+Recurring tasks now work in both directions — `expand_recurring` fans out an intra-day
+interval and `next_occurrence` / `mark_task_complete` carry a task across days — so the
+`recurring` flag actually does something. The next thing I'd tackle is planning across a
+full week rather than a single day, and a smarter packing strategy that fits tasks into
+blackout gaps instead of always pushing later. I'd also upgrade `detect_time_conflicts`
+from an exact-time match to a real duration-overlap check.
 
 **c. Key takeaway**
 

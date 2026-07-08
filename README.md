@@ -22,6 +22,34 @@ Your final app should:
 - Display the plan clearly (and ideally explain the reasoning)
 - Include tests for the most important scheduling behaviors
 
+## ✨ Features
+
+Each feature below is a small, independently tested method on `Scheduler` (or
+`Task`) in `pawpal_system.py`:
+
+- **Priority sorting** — `sort_tasks` orders tasks highest-priority first, with
+  shortest duration breaking ties; optional `group_by_category` keeps related
+  tasks adjacent. Fixed-time appointments always lead, in chronological order.
+- **Sorting by time** — `sort_by_time` lists tasks purely by `fixed_time`,
+  sending untimed ("any time") tasks to the end — a clean day-at-a-glance view.
+- **Filtering** — `filter_tasks` narrows by pet and/or completion status;
+  `collect_tasks` flattens tasks across an owner's pets, dropping completed ones.
+- **Time-budget planning** — `build_plan` greedily places tasks that fit the
+  remaining minute budget and records the rest in a `skipped` list.
+- **Blackout windows & back-to-back placement** — `resolve_conflicts` /
+  `_next_free_start` sequence tasks with no overlap and push them past any
+  `HH:MM-HH:MM` blackout window.
+- **Conflict warnings** — `detect_time_conflicts` flags two tasks booked at the
+  exact same clock time (naming the pets), and `detect_conflicts` reports
+  appointments the planner had to move to make the day fit.
+- **Daily / weekly recurrence** — `Task.next_occurrence` builds the next instance
+  (due date advanced by `timedelta`), and `mark_task_complete` marks a task done
+  **and auto-queues that next occurrence onto the pet**.
+- **Intra-day recurrence** — `expand_recurring` fans a task with `interval_hours`
+  (e.g. meds every 8h) into spaced, time-anchored occurrences.
+- **Explainable output** — `DailyPlan.explain` narrates why each task was placed
+  or skipped; `to_table` renders the plan for the Streamlit UI.
+
 ## Getting started
 
 ### Setup
@@ -160,12 +188,73 @@ algorithms. Each is a small, independently tested method in `pawpal_system.py`;
 
 ## 📸 Demo Walkthrough
 
-Run `streamlit run app.py`, then:
+### The Streamlit app (`streamlit run app.py`)
 
-1. **Enter owner & pet info** — type the owner name, pet name, and pick a species (dog / cat / other).
-2. **Set constraints** — choose the time available (min), a preferred start time (HH:MM), whether to group by category, and any blackout windows (e.g. `12:00-13:00`).
-3. **Add tasks** — for each task give a title, duration, priority, and category, then click **Add task**. Added tasks appear in the "Current tasks" table (clear them with **Clear tasks**).
-4. **Generate the schedule** — click **Generate schedule**. PawPal+ sorts by priority, fits tasks into the budget, places them back-to-back around any blackouts, and shows a summary plus a per-task table.
-5. **Read the reasoning** — expand **Why this plan?** to see `explain()` output: the chosen order, the per-task rationale, and anything skipped for lack of time.
+**What you can do**
+
+- **Enter owner & pet info** — owner name, pet name, and species (dog / cat / other); add multiple pets in one session.
+- **Set constraints** — time available (min), preferred start time (HH:MM), "group by category", and blackout windows (e.g. `12:00-13:00`).
+- **Add & track tasks** — title, duration, priority, category, which pet, an optional fixed time, and an optional "recurs every N hours". Each task gets a **Done** toggle so completion filtering is meaningful.
+- **Filter before scheduling** — choose which pets to schedule for and whether to include completed tasks.
+- **Generate the schedule** and read the reasoning.
+
+**Example workflow**
+
+1. Add a pet → **Add pet** (e.g. *Mochi*, dog).
+2. Set constraints → 120 min available, start `08:00`, blackout `12:00-13:00`.
+3. Add tasks → *Morning meds* (5 min, high, `08:00`), *Litter clean* (10 min, `12:00`, for Rex), *Vet visit* (30 min, `12:00`).
+4. Click **Generate schedule** → PawPal+ shows the plan.
+
+**Key Scheduler behaviors surfaced in the UI**
+
+- A **⏰ Appointments (chronological)** table built from `sort_by_time`.
+- A **⚠️ Double-booked** `st.warning` at the top when two tasks share a clock time (from `detect_time_conflicts`) — it names the pets and suggests moving one.
+- The **🗓️ Today's plan** `st.table` (priority-sorted, budget-fit, placed around blackouts), a **Skipped** notice when time runs out, and a separate note for tasks the planner had to move.
+- An expandable **Why this plan?** panel with the full `explain()` narrative.
+
+> **How conflicts are presented, and why.** A pet owner can't act on a stack
+> trace — they can act on *"you've booked two things at 12:00."* So same-time
+> double-bookings surface as a plain-language `st.warning` **before** the plan,
+> naming the pets and the time and suggesting a fix ("move one"). It's
+> non-blocking (the plan still generates) and kept visually distinct from the
+> planner's own adjustments, so the owner immediately knows which warnings need
+> *their* decision versus which are just informational.
+
+### The terminal demo (`python main.py`)
+
+`main.py` exercises the sorting, filtering, recurrence, and conflict-detection
+methods end to end. Sample output:
+
+```
+=== Tasks as entered (out of order) ===
+     18:00  Evening walk     Mochi  [open]
+     08:00  Morning meds     Mochi  [open]
+     12:30  Lunch feeding    Mochi  [open]
+     12:00  Litter clean     Rex    [open]
+
+=== Sorted by time (Scheduler.sort_by_time) ===
+     08:00  Morning meds     Mochi  [open]
+     12:00  Litter clean     Rex    [open]
+     12:30  Lunch feeding    Mochi  [open]
+     18:00  Evening walk     Mochi  [open]
+
+=== Filter: only Mochi's tasks (Scheduler.filter_tasks) ===
+     18:00  Evening walk     Mochi  [open]
+     08:00  Morning meds     Mochi  [open]
+     12:30  Lunch feeding    Mochi  [open]
+
+=== Filter: only open (not completed) tasks ===
+     18:00  Evening walk     Mochi  [open]
+     08:00  Morning meds     Mochi  [open]
+     12:30  Lunch feeding    Mochi  [open]
+     12:00  Litter clean     Rex    [open]
+
+=== Complete a DAILY task -> next occurrence auto-created ===
+  Completing 'Morning meds' on 2026-07-07...
+  New occurrence: 'Morning meds' due 2026-07-08 (completed=False)
+
+=== Conflict detection (two tasks at the same time) ===
+  Warning: 2 tasks share 12:00 - Vet visit (Mochi), Litter clean (Rex).
+```
 
 **Screenshot or video** *(optional)*: <!-- Insert a screenshot or link to a demo video here -->
