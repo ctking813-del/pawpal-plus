@@ -328,3 +328,85 @@ def test_detect_time_conflicts_quiet_when_no_overlap():
         Task("walk", 20, fixed_time="08:00"),
     ]
     assert make_scheduler().detect_time_conflicts(tasks) == []
+
+
+# --- edge cases ----------------------------------------------------------------
+
+
+def test_sort_by_time_is_stable_for_equal_times():
+    # Two appointments at the same clock time keep their insertion order — the
+    # sort key ties, and Python's sort is stable. Pins the tiebreak so a future
+    # refactor can't silently reorder same-time tasks.
+    tasks = [
+        Task("first-09", 10, fixed_time="09:00"),
+        Task("second-09", 10, fixed_time="09:00"),
+    ]
+    ordered = [t.title for t in make_scheduler().sort_by_time(tasks)]
+    assert ordered == ["first-09", "second-09"]
+
+
+def test_detect_time_conflicts_misses_overlapping_but_unequal_times():
+    # KNOWN LIMITATION: detect_time_conflicts groups by the *exact* fixed_time
+    # string, so a 30-min task at 12:00 overlapping one starting 12:15 is NOT
+    # flagged. This test documents that gap so a behavior change is deliberate.
+    tasks = [
+        Task("vet", 30, fixed_time="12:00"),
+        Task("grooming", 10, fixed_time="12:15"),
+    ]
+    assert make_scheduler().detect_time_conflicts(tasks) == []
+
+
+def test_build_plan_catches_overlap_that_string_check_misses():
+    # The greedy planner DOES catch the same overlap: it can't honor grooming's
+    # 12:15 fixed time (vet runs 12:00-12:30), so it flags a conflict. Contrast
+    # with the string-only detect_time_conflicts above.
+    tasks = [
+        Task("vet", 30, Priority.HIGH, fixed_time="12:00"),
+        Task("grooming", 10, Priority.HIGH, fixed_time="12:15"),
+    ]
+    plan = make_scheduler(preferred_start_time="08:00").build_plan(tasks, PLAN_DATE)
+    assert any("grooming" in note and "12:15" in note for note in plan.conflicts)
+
+
+def test_expand_recurring_keeps_frequency_on_each_occurrence():
+    # A task can carry BOTH an intra-day interval and an across-day frequency.
+    # expand_recurring fans out the interval but preserves frequency on every
+    # copy, so each expanded occurrence would still re-queue via mark_complete.
+    meds = Task(
+        "meds", 5, Priority.HIGH,
+        recurring=True, interval_hours=8, fixed_time="08:00",
+        frequency=Frequency.DAILY,
+    )
+    expanded = make_scheduler().expand_recurring([meds])
+    assert len(expanded) == 2
+    assert all(t.frequency is Frequency.DAILY for t in expanded)
+
+
+def test_expand_recurring_caps_occurrences_at_24():
+    # A tiny interval would produce 32 slots between 08:00 and midnight; the
+    # loop caps output at 24 to stay safe. Pins the cap so it isn't crossed
+    # silently.
+    meds = Task("meds", 1, recurring=True, interval_hours=0.5, fixed_time="08:00")
+    expanded = make_scheduler().expand_recurring([meds])
+    assert len(expanded) == 24
+
+
+def test_next_occurrence_advances_from_today_not_prior_due_date():
+    # next_occurrence advances from `today`, not the task's own due_date. So a
+    # task already dated in the future still yields today+1 — completing the
+    # same daily task twice in one day does NOT skip ahead two days.
+    task = Task("meds", 5, frequency=Frequency.DAILY)
+    first = task.next_occurrence(today=date(2026, 7, 7))
+    second = first.next_occurrence(today=date(2026, 7, 7))
+    assert first.due_date == date(2026, 7, 8)
+    assert second.due_date == date(2026, 7, 8)
+
+
+def test_task_exactly_filling_budget_is_scheduled():
+    # fits() uses <=, so a task whose duration equals the remaining budget is
+    # placed, not skipped — a classic off-by-one boundary.
+    plan = make_scheduler(available_minutes=30).build_plan(
+        [Task("walk", 30, Priority.HIGH)], PLAN_DATE
+    )
+    assert [s.task.title for s in plan.scheduled] == ["walk"]
+    assert plan.skipped == []

@@ -66,24 +66,48 @@ the budget.
 
 ```bash
 # Run the full test suite:
-pytest
+python -m pytest
 
 # Run with coverage:
-pytest --cov
+python -m pytest --cov
 ```
 
-Sample test output:
+**What the tests cover.** 40 tests exercise every scheduling behavior end to end:
+
+- **Sorting correctness** — priority-then-duration ordering, `group_by_category`
+  keeping categories adjacent, fixed-time appointments leading in chronological
+  order, `sort_by_time` sending untimed tasks last, and a stable tiebreak for
+  tasks booked at the same clock time.
+- **Recurrence logic** — completing a daily task appends tomorrow's occurrence to
+  the pet, weekly advances by a week, one-off tasks add nothing, intra-day
+  `interval_hours` fans out into spaced occurrences (capped at 24), and
+  `next_occurrence` advances from *today* rather than a prior due date.
+- **Conflict detection** — `detect_time_conflicts` flags exact same-time bookings
+  (and stays quiet otherwise), while `build_plan` catches overlapping-but-unequal
+  times that the string check deliberately misses.
+- **Time budget & filtering** — tasks are placed back-to-back, pushed past
+  blackout windows, skipped when the budget runs out (with the exact-fit boundary
+  pinned), and filtered by pet/completion status.
+
+Successful run:
 
 ```
 ============================= test session starts =============================
 platform win32 -- Python 3.14.5, pytest-9.1.1, pluggy-1.6.0
-collected 33 items
+rootdir: \\wsl.localhost\Ubuntu\home\Projects\Collin_ai110-module2show-pawpal-starter-main
+collected 40 items
 
-test_pawpal.py ...............................                           [ 93%]
+test_pawpal.py ......................................                    [ 95%]
 tests\test_pawpal.py ..                                                  [100%]
 
-============================= 33 passed in 0.13s ==============================
+============================= 40 passed in 0.13s ==============================
 ```
+
+**Confidence level: ★★★★☆ (4/5).** All 40 tests pass and cover the core logic
+plus its sharp edges. Held back from 5 because the suite has documented one real
+limitation — `detect_time_conflicts` only matches identical `fixed_time` strings,
+so overlapping-but-unequal appointment times slip past that specific check (the
+greedy `build_plan` still catches them).
 
 ## 📐 Smarter Scheduling
 
